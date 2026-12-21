@@ -52,8 +52,10 @@ import java.nio.charset.Charset;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
@@ -194,9 +196,12 @@ public class AccessibilityNodeInfoDumper {
         return fixedName;
     }
 
-    private void serializeUiElement(UiElement<?, ?> uiElement, boolean isIndexed) throws IOException {
+    // Only indexed XPath documents have a name cache. It is local to one serialization.
+    private void serializeUiElement(UiElement<?, ?> uiElement,
+                                    @Nullable Map<String, String> nodeNames) throws IOException {
         final String className = uiElement.getClassName();
-        final String nodeName = toXmlNodeName(className);
+        final String nodeName = nodeNames == null ? toXmlNodeName(className)
+                : nodeNames.computeIfAbsent(className, AccessibilityNodeInfoDumper::toXmlNodeName);
         serializer.startTag(NAMESPACE, nodeName);
 
         for (Attribute attr : uiElement.attributeKeys()) {
@@ -217,19 +222,26 @@ public class AccessibilityNodeInfoDumper {
 
         final int uiElementIndex = uiElementsMapping.size();
         uiElementsMapping.put(uiElementIndex, uiElement);
-        if (isIndexed) {
+        if (nodeNames != null) {
             serializer.attribute(NAMESPACE, UI_ELEMENT_INDEX, Integer.toString(uiElementIndex));
         }
 
         for (UiElement<?, ?> child : uiElement.getChildren()) {
-            serializeUiElement(child, isIndexed);
+            serializeUiElement(child, nodeNames);
         }
         serializer.endTag(NAMESPACE, nodeName);
     }
 
+    private static final class XmlBuffer extends ByteArrayOutputStream {
+        // Only read after endDocument(). The serializer never writes to this buffer again.
+        InputStream openStream() {
+            return new ByteArrayInputStream(buf, 0, count);
+        }
+    }
+
     private InputStream toStream(boolean isIndexed) throws IOException {
         final long startTime = SystemClock.uptimeMillis();
-        try (ByteArrayOutputStream outputStream = new ByteArrayOutputStream()) {
+        try (XmlBuffer outputStream = new XmlBuffer()) {
             serializer = Xml.newSerializer();
             shouldAddDisplayInfo = root == null;
             serializer.setOutput(outputStream, XML_ENCODING);
@@ -248,11 +260,11 @@ public class AccessibilityNodeInfoDumper {
                 retainedNodes.addAll(Arrays.asList(windowRoots));
             }
             snapshotRoot = uiRootElement;
-            serializeUiElement(uiRootElement, isIndexed);
+            serializeUiElement(uiRootElement, isIndexed ? new HashMap<>() : null);
             serializer.endDocument();
             Logger.debug(String.format("The source XML tree (%s bytes) has been fetched in %sms",
                     outputStream.size(), SystemClock.uptimeMillis() - startTime));
-            return new ByteArrayInputStream(outputStream.toByteArray());
+            return outputStream.openStream();
         }
     }
 
